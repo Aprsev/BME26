@@ -1,0 +1,42 @@
+{
+  "neural": {
+    "dim": 20,
+    "method": "pca",
+    "whiten": true
+  },
+  "behavior": {
+    "dim": 10,
+    "method": "pca",
+    "cluster": true,
+    "n_clusters": 10
+  },
+  "ensemble": {
+    "method": "nmf",
+    "n_ensembles": 10,
+    "alpha": 0.1
+  },
+  "alignment": {
+    "method": "cca",
+    "n_components": 5
+  },
+  "dynamic": {
+    "window_size": 100,
+    "step_size": 20,
+    "correlation_method": "pearson"
+  },
+  "statistics": {
+    "n_permutations": 1000,
+    "alpha": 0.05,
+    "fdr_method": "benjamini_hochberg",
+    "bootstrap_n": 500,
+    "bootstrap_ci": 0.95
+  },
+  "visualization": {
+    "style": "seaborn-v0_8-whitegrid",
+    "figsize": [12, 8],
+    "dpi": 150,
+    "palette": "viridis",
+    "output_dir": "figures"
+  },
+  "random_state": 42
+}
