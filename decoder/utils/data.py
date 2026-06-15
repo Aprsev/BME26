@@ -174,12 +174,14 @@ def align_timeseries(
     """Align neural and behavior time series to the same time base.
 
     Handles different sampling rates by interpolation.
+    Preserves ``spikes`` field if present.
     """
     if neural_data.sampling_rate == behavior_data.sampling_rate:
         min_T = min(neural_data.n_timepoints, behavior_data.n_timepoints)
         return (
             NeuralData(
                 activity=neural_data.activity[:, :min_T],
+                spikes=neural_data.spikes[:, :min_T] if neural_data.spikes is not None else None,
                 cell_ids=neural_data.cell_ids,
                 cell_types=neural_data.cell_types,
                 sampling_rate=neural_data.sampling_rate,
@@ -207,12 +209,19 @@ def align_timeseries(
         * target_rate
     )
 
-    # Interpolate neural
+    # Interpolate neural activity
     old_time = np.arange(neural_data.n_timepoints) / neural_data.sampling_rate
     new_time = np.arange(target_T) / target_rate
     neural_interp = interp1d(old_time, neural_data.activity, axis=1,
                              bounds_error=False, fill_value=0)
     neural_resampled = neural_interp(new_time)
+
+    # Interpolate spikes if present
+    spikes_resampled = None
+    if neural_data.spikes is not None:
+        spikes_interp = interp1d(old_time, neural_data.spikes, axis=1,
+                                 bounds_error=False, fill_value=0)
+        spikes_resampled = spikes_interp(new_time)
 
     # Interpolate behavior embeddings
     old_time_b = np.arange(behavior_data.n_timepoints) / behavior_data.sampling_rate
@@ -228,6 +237,7 @@ def align_timeseries(
     return (
         NeuralData(
             activity=neural_resampled,
+            spikes=spikes_resampled,
             cell_ids=neural_data.cell_ids,
             cell_types=neural_data.cell_types,
             sampling_rate=target_rate,
@@ -241,27 +251,159 @@ def align_timeseries(
     )
 
 
-def load_neural_data(filepath: Union[str, Path]) -> NeuralData:
-    """Load neural data from file (NPZ, CSV, HDF5)."""
+def load_neural_data(filepath: Union[str, Path], format: str = "auto") -> NeuralData:
+    """Load neural data from file (NPZ, CSV, HDF5).
+
+    Supports two CSV formats:
+      - **Wide format** (default): each column = one cell, each row = one timepoint.
+        Detected when the CSV has at least 2 numeric columns with no 'unit_id' column.
+      - **Long format** (demo): columns = (unit_id, frame, C) — each row is one
+        (neuron, timepoint, value) triplet. Detected when 'unit_id' column is present.
+
+    Parameters
+    ----------
+    filepath : str or Path
+        Path to the data file.
+    format : str
+        One of 'auto', 'wide', 'long'. If 'auto', the format is inferred from
+        the CSV column names.
+    """
     filepath = Path(filepath)
     ext = filepath.suffix.lower()
 
     if ext == ".npz":
         data = np.load(filepath)
-        return NeuralData(activity=data["activity"])
+        return NeuralData(activity=data["activity"],
+                          spikes=data.get("spikes", None))
     elif ext == ".csv":
         import pandas as pd
 
-        df = pd.read_csv(filepath)
-        return NeuralData(activity=df.values.T.astype(np.float64))
+        df = pd.read_csv(filepath, nrows=5)
+        columns = list(df.columns)
+        has_unit_id = "unit_id" in columns
+
+        if format == "long" or (format == "auto" and has_unit_id):
+            return _load_neural_csv_long(filepath)
+        else:
+            return _load_neural_csv_wide(filepath)
     elif ext == ".h5":
         import h5py
 
         with h5py.File(filepath, "r") as f:
             activity = f["activity"][:]
-        return NeuralData(activity=activity)
+            spikes = f.get("spikes", None)
+            if spikes is not None:
+                spikes = spikes[:]
+        return NeuralData(activity=activity, spikes=spikes)
     else:
         raise ValueError(f"Unsupported file format: {ext}")
+
+
+def _load_neural_csv_wide(filepath: Path) -> NeuralData:
+    """Load CSV in wide format: columns = cells, rows = timepoints."""
+    import pandas as pd
+
+    df = pd.read_csv(filepath)
+    # Each column is a cell trace; index column or first column as time
+    data = df.select_dtypes(include=[np.number]).values.T.astype(np.float64)
+    return NeuralData(activity=data)
+
+
+def _load_neural_csv_long(filepath: Path) -> NeuralData:
+    """Load CSV in long (melted/demo) format: columns = (unit_id, frame, value).
+
+    Expected columns: unit_id, frame, C (or S for spikes).
+    The unnamed index column (first column) is ignored.
+
+    Uses pandas pivot for efficient reshaping from long to wide format.
+    """
+    import pandas as pd
+
+    df = pd.read_csv(filepath)
+
+    # Drop unnamed index column if present (first column with empty header)
+    first_col = df.columns[0]
+    if first_col.startswith("Unnamed") or first_col == "":
+        df = df.drop(columns=[first_col])
+
+    # Validate required columns
+    if "unit_id" not in df.columns or "frame" not in df.columns:
+        raise ValueError(
+            "Long-format CSV must contain 'unit_id' and 'frame' columns. "
+            f"Found columns: {list(df.columns)}"
+        )
+
+    # Determine value column: 'C' (calcium), 'S' (spikes), or other
+    value_col_candidates = [c for c in df.columns if c in ("C", "S", "value", "activity")]
+    if value_col_candidates:
+        value_col = value_col_candidates[0]
+    else:
+        # Fall back to the last numeric column
+        numeric_cols = df.select_dtypes(include=[np.number]).columns
+        value_col = [c for c in numeric_cols if c not in ("unit_id", "frame")]
+        if not value_col:
+            raise ValueError("Could not determine value column in CSV")
+        value_col = value_col[-1]
+
+    # Use pivot_table for vectorized reshaping: rows = frames, columns = unit_id
+    pivot = df.pivot_table(
+        index="frame", columns="unit_id", values=value_col, aggfunc="first"
+    )
+    # pivot shape: (n_frames, n_units) → transpose to (n_units, n_frames)
+    activity = pivot.to_numpy().T.astype(np.float64)
+
+    n_units = activity.shape[0]
+    n_frames = activity.shape[1]
+    cell_ids = [f"unit_{int(i)}" for i in pivot.columns]
+
+    logger.info(
+        f"Loaded long-format CSV '{filepath.name}': "
+        f"{n_units} units × {n_frames} frames, column='{value_col}'"
+    )
+
+    return NeuralData(activity=activity, cell_ids=cell_ids)
+
+
+def load_neural_data_from_demo(
+    session_dir: Union[str, Path],
+    sampling_rate: float = 30.0,
+) -> NeuralData:
+    """Load demo neural data from C.csv (calcium) and S.csv (spikes).
+
+    The demo directory should contain:
+        {session_dir}/C.csv   — calcium fluorescence traces (long format)
+        {session_dir}/S.csv   — deconvolved spikes (long format)
+
+    Both files share the same unit_ids and frames.
+    """
+    session_dir = Path(session_dir)
+    c_path = session_dir / "C.csv"
+    s_path = session_dir / "S.csv"
+
+    if not c_path.exists():
+        raise FileNotFoundError(f"Calcium file not found: {c_path}")
+    if not s_path.exists():
+        raise FileNotFoundError(f"Spikes file not found: {s_path}")
+
+    # Load calcium traces
+    neural_c = _load_neural_csv_long(c_path)
+    # Load deconvolved spikes
+    neural_s = _load_neural_csv_long(s_path)
+
+    # Combine into single NeuralData object
+    nd = NeuralData(
+        activity=neural_c.activity,
+        spikes=neural_s.activity,
+        cell_ids=neural_c.cell_ids,
+        sampling_rate=sampling_rate,
+    )
+
+    logger.info(
+        f"Loaded demo data from '{session_dir}': "
+        f"{nd.n_cells} cells × {nd.n_timepoints} timepoints"
+    )
+
+    return nd
 
 
 def load_behavior_data(filepath: Union[str, Path]) -> BehaviorData:

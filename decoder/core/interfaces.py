@@ -26,7 +26,8 @@ class NeuralData:
     Shape: (n_cells, n_timepoints) — raw or event-based calcium traces.
     """
 
-    activity: NDArray[np.float64]  # (N_cells, T)
+    activity: NDArray[np.float64]  # (N_cells, T) — calcium fluorescence traces
+    spikes: Optional[NDArray[np.float64]] = None  # (N_cells, T) — deconvolved spikes
     cell_ids: Optional[List[str]] = None
     cell_types: Optional[NDArray[np.str_]] = None  # 'neuron' or 'astrocyte'
     sampling_rate: float = 30.0  # Hz
@@ -39,6 +40,9 @@ class NeuralData:
             self.time_vector = np.arange(self.activity.shape[1]) / self.sampling_rate
         if self.cell_types is None:
             self.cell_types = np.array(["neuron"] * self.activity.shape[0])
+        if self.spikes is not None:
+            assert self.spikes.shape == self.activity.shape, \
+                f"spikes shape {self.spikes.shape} must match activity shape {self.activity.shape}"
 
     @property
     def n_cells(self) -> int:

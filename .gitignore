@@ -43,3 +43,16 @@ benchmark_results.csv
 
 # Logs
 *.log
+
+# Claude configuration
+.claude/
+
+# Large binary / media files
+*.avi
+*.mp4
+*.mov
+
+# Documents
+*.doc
+*.docx
+*.pdf

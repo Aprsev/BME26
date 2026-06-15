@@ -3,6 +3,7 @@ from decoder.utils.data import (
     simulate_behavior_data,
     load_neural_data,
     load_behavior_data,
+    load_neural_data_from_demo,
     align_timeseries,
 )
 from decoder.utils.metrics import (
@@ -17,6 +18,7 @@ __all__ = [
     "simulate_behavior_data",
     "load_neural_data",
     "load_behavior_data",
+    "load_neural_data_from_demo",
     "align_timeseries",
     "compute_state_transition_matrix",
     "compute_ensemble_coactivity",
